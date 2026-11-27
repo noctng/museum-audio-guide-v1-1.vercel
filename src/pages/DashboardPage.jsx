@@ -3,8 +3,9 @@ import { supabase } from '@/lib/supabaseClient';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
-import { Eye, Headphones, Package, RefreshCw, Globe2, BarChart3, TrendingUp, UserCheck } from 'lucide-react';
+import { Eye, Headphones, Package, RefreshCw, Globe2, BarChart3, TrendingUp, UserCheck, FileSpreadsheet } from 'lucide-react';
 import { ACTIVE_WINDOW_MS, PAGE_LABELS } from '@/lib/tracking';
+import { exportDashboardReport } from '@/lib/exportDashboardReport';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -56,6 +57,8 @@ export default function DashboardPage() {
   const [visitsByPage, setVisitsByPage] = useState({});   // Lượt truy cập theo trang { home: 12, ... }
   const [activeUsers, setActiveUsers] = useState({ total: 0, byPage: {} }); // Đang online
   const [listenEvents, setListenEvents] = useState([]);   // Danh sách lượt nghe
+  const [artifactTotal, setArtifactTotal] = useState(0);  // Tổng số hiện vật trong hệ thống
+  const [exporting, setExporting] = useState(false);      // Đang xuất báo cáo Excel
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
@@ -66,7 +69,8 @@ export default function DashboardPage() {
 
     const [{ data: visitRows, error: visitError },
            { data: activeRows, error: activeError },
-           { data: listenRows, error: listenError }] = await Promise.all([
+           { data: listenRows, error: listenError },
+           { count: artifactCount, error: artifactError }] = await Promise.all([
       // Lượt truy cập theo từng trang
       supabase.from('page_visits').select('page, count'),
       // Session có ping trong 5 phút gần nhất = đang online
@@ -78,11 +82,16 @@ export default function DashboardPage() {
         .select('artifact_code, language, created_at')
         .order('created_at', { ascending: false })
         .limit(50000),
+      // Tổng số hiện vật trong hệ thống
+      supabase.from('AudioGuide').select('id', { count: 'exact', head: true }),
     ]);
 
     if (visitError) setError(prev => prev || visitError.message);
     if (activeError) setError(prev => prev || activeError.message);
     if (listenError) setError(prev => prev || listenError.message);
+    if (artifactError) setError(prev => prev || artifactError.message);
+
+    if (typeof artifactCount === 'number') setArtifactTotal(artifactCount);
 
     if (visitRows) {
       setVisitsByPage(Object.fromEntries(visitRows.map(r => [r.page, r.count || 0])));
@@ -182,6 +191,20 @@ export default function DashboardPage() {
   const formatTime = (d) =>
     d ? d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '--:--';
 
+  // Xuất báo cáo .xlsx tổng hợp toàn bộ chỉ số
+  const handleExport = async () => {
+    if (exporting) return;
+    try {
+      setExporting(true);
+      await exportDashboardReport({ stats, activeUsers, artifactTotal, listenEvents });
+    } catch (err) {
+      console.error('Export error:', err);
+      alert(`Xuất báo cáo thất bại: ${err?.message || err}`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="p-4 sm:p-8 space-y-6">
       {/* Header */}
@@ -195,10 +218,20 @@ export default function DashboardPage() {
             {lastUpdated && ` · Cập nhật lúc ${formatTime(lastUpdated)}`}
           </p>
         </div>
-        <Button variant="outline" onClick={fetchData} disabled={loading}>
-          <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          Làm mới
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={fetchData} disabled={loading}>
+            <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            Làm mới
+          </Button>
+          <Button
+            onClick={handleExport}
+            disabled={exporting || loading}
+            className="bg-amber-500 hover:bg-amber-600 text-white"
+          >
+            <FileSpreadsheet className={`mr-2 h-4 w-4 ${exporting ? 'animate-pulse' : ''}`} />
+            {exporting ? 'Đang xuất...' : 'Xuất báo cáo Excel'}
+          </Button>
+        </div>
       </div>
 
       {error && (
@@ -236,6 +269,7 @@ export default function DashboardPage() {
           icon={<Package className="w-5 h-5 text-emerald-600" />}
           label="Hiện vật được nghe"
           value={stats.uniqueArtifacts.toLocaleString()}
+          sub={artifactTotal > 0 ? `Trên tổng ${artifactTotal.toLocaleString()} hiện vật` : null}
         />
         <StatCard
           icon={<Globe2 className="w-5 h-5 text-purple-600" />}
